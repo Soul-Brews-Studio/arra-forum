@@ -84,3 +84,5 @@ just check test
 | `store`, `page` | the data layer's edges; the page's view-model, bundle freshness and stylesheet |
 
 `just e2e` starts a real arra server on a free port with a temp HOME and data dir and asks it the same requests with the plugin installed and without. `just build` rebuilds the page bundle.
+
+Versioning: CalVer `yy.m.d-alpha.HMM`, `just calver` to bump.

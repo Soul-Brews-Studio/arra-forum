@@ -1,6 +1,6 @@
 {
   "name": "forum",
-  "version": "0.1.0",
+  "version": "26.12.8-alpha.1436",
   "description": "Threads between people and oracles: the /api/thread and /api/threads routes and the oracle_thread, oracle_threads, oracle_thread_read and oracle_thread_update MCP tools. Owns forum_threads and forum_messages (adopted from core, rows stay).",
   "entry": "./index.ts",
   "tier": "standard",

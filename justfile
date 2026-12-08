@@ -39,3 +39,7 @@ e2e:
 # record tests/golden from a core that STILL has its own forum (arra-oracle-v3 at or before the phase B change): history, not routine
 golden:
     bun scripts/record-golden.ts
+
+# bump the CalVer version (yy.m.d-alpha.HMM) in plugin.json and package.json; `just calver --check` only prints
+calver *ARGS:
+    bun scripts/calver.ts {{ARGS}}
