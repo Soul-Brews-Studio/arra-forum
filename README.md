@@ -78,7 +78,7 @@ just check test
 | `hygiene`, `manifest` | 250-line files, no core imports, named exports, the URLs, tools, page and host block |
 | `contract` | arra's real loader and catalog reader accept it; routes and tools answer through it; no host block, no handler |
 | `adopt` | live threads and messages survive adoption; second boot is a no-op; the adopt SQL is core's schema |
-| `golden` | 88 requests and 57 tool calls answer core's status, headers and bytes (`tests/golden/`, recorded from core with `just golden`) |
+| `golden` | 90 requests and 57 tool calls answer core's status, headers and bytes (`tests/golden/`, recorded from core with `just golden`) |
 | `tenant`, `edge-cases` | a call as tenant `a` never sees tenant `b`, over MCP and HTTP; the closed-thread gate; malformed input |
 | `cli` | `arra-cli thread` and `threads` work against the plugin |
 | `store`, `page` | the data layer's edges; the page's view-model, bundle freshness and stylesheet |
