@@ -1,0 +1,185 @@
+{
+  "name": "forum",
+  "version": "0.1.0",
+  "description": "Threads between people and oracles: the /api/thread and /api/threads routes and the oracle_thread, oracle_threads, oracle_thread_read and oracle_thread_update MCP tools. Owns forum_threads and forum_messages (adopted from core, rows stay).",
+  "entry": "./index.ts",
+  "tier": "standard",
+  "db": {
+    "migrations": "./migrations",
+    "tables": [
+      "forum_threads",
+      "forum_messages"
+    ],
+    "adopts": [
+      "forum_threads",
+      "forum_messages"
+    ]
+  },
+  "apiRoutes": [
+    {
+      "path": "/api/thread",
+      "methods": [
+        "POST"
+      ],
+      "handler": "threadCreate"
+    },
+    {
+      "path": "/api/thread/:id",
+      "methods": [
+        "GET"
+      ],
+      "handler": "threadGet"
+    },
+    {
+      "path": "/api/thread/:id/status",
+      "methods": [
+        "PATCH"
+      ],
+      "handler": "threadStatus"
+    },
+    {
+      "path": "/api/threads",
+      "methods": [
+        "GET"
+      ],
+      "handler": "threadsList"
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "oracle_thread",
+      "group": "forum",
+      "handler": "mcpThread",
+      "readOnly": false,
+      "enabledByDefault": true,
+      "description": "Send a message to an Oracle discussion thread. Creates a new thread or continues an existing one. Oracle auto-responds from knowledge base. Use for multi-turn consultations.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Your question or message"
+          },
+          "threadId": {
+            "type": "number",
+            "description": "Thread ID to continue (omit to create new thread)"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title for new thread (defaults to first 50 chars of message)"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "human",
+              "claude"
+            ],
+            "description": "Who is sending (default: human)",
+            "default": "human"
+          },
+          "model": {
+            "type": "string",
+            "description": "Model name for Claude calls (e.g., \"opus\", \"sonnet\")"
+          },
+          "reopen": {
+            "type": "boolean",
+            "description": "When threadId points to a closed thread, must pass reopen=true to add a new message (otherwise rejected). Defaults to false.",
+            "default": false
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
+      "name": "oracle_threads",
+      "group": "forum",
+      "handler": "mcpThreads",
+      "readOnly": true,
+      "enabledByDefault": true,
+      "description": "List Oracle discussion threads. Filter by status to find pending questions or active discussions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "answered",
+              "pending",
+              "closed"
+            ],
+            "description": "Filter by thread status"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum threads to return (default: 20)",
+            "default": 20
+          },
+          "offset": {
+            "type": "number",
+            "description": "Pagination offset",
+            "default": 0
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "oracle_thread_read",
+      "group": "forum",
+      "handler": "mcpThreadRead",
+      "readOnly": true,
+      "enabledByDefault": true,
+      "description": "Read full message history from a thread. Use to review context before continuing a conversation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "threadId": {
+            "type": "number",
+            "description": "Thread ID to read"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum messages to return (default: all)"
+          }
+        },
+        "required": [
+          "threadId"
+        ]
+      }
+    },
+    {
+      "name": "oracle_thread_update",
+      "group": "forum",
+      "handler": "mcpThreadUpdate",
+      "readOnly": false,
+      "enabledByDefault": true,
+      "description": "Update thread status. Use to close, reopen, or mark threads as answered/pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "threadId": {
+            "type": "number",
+            "description": "Thread ID to update"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "closed",
+              "answered",
+              "pending"
+            ],
+            "description": "New status for the thread"
+          }
+        },
+        "required": [
+          "threadId",
+          "status"
+        ]
+      }
+    }
+  ]
+}
