@@ -76,3 +76,28 @@ export function routeCtx(method: string, path: string, body?: unknown, headers: 
   const request = new Request(url, { method, headers: { 'content-type': 'application/json', ...headers } });
   return { source: 'api', plugin: 'forum', request, params, query: Object.fromEntries(url.searchParams), body, args: body ?? Object.fromEntries(url.searchParams) };
 }
+
+// ---- a host for the unit tests: what ctx.host.db and ctx.host.tenant are, on a plain sqlite file ----
+
+/** The same four calls as core's `host.db` (src/plugins/sdk/db.ts), minus the ownership guard and `query_only`: no core needed. */
+export function hostDb(sqlite: Database) {
+  const db = {
+    all: (sql: string, params: unknown[] = []) => sqlite.query(sql).all(...(params as any[])),
+    get: (sql: string, params: unknown[] = []) => sqlite.query(sql).get(...(params as any[])) ?? null,
+    run: (sql: string, params: unknown[] = []) => sqlite.query(sql).run(...(params as any[])),
+    transaction: <T>(fn: (inner: typeof db) => T): T => sqlite.transaction(() => fn(db))(),
+  };
+  return db as any;
+}
+
+/** `host.tenant` for a caller that is `tenantId` (or nobody): the clause, the id and the default core's tenantSql / activeTenantId give. */
+export function hostTenant(tenantId?: string) {
+  return {
+    id: () => tenantId ?? 'default',
+    where: (alias = 'd') => (tenantId ? { clause: `AND ${alias}.tenant_id = ?`, params: [tenantId] } : { clause: '', params: [] }),
+    dataPath: (p: string) => p,
+  } as any;
+}
+
+/** A `ctx.host` with what the forum asks for (plugin.json host.needs): db and tenant. */
+export const hostFor = (sqlite: Database, tenantId?: string) => ({ db: hostDb(sqlite), tenant: hostTenant(tenantId) }) as any;

@@ -1,84 +1,85 @@
-// Which tenant a request is for: the plugin's reading of the headers is compared with core's (src/middleware/tenant.ts)
-// over the same header sets, with API keys and tenant tokens configured. A tenant it misreads would show another's threads.
-import { afterAll, describe, expect, test } from 'bun:test';
-import { join } from 'node:path';
-import { ARRA_DIR, coreDb, routeCtx, tmpDir } from './helpers.ts';
-import { createRouteHandlers } from '../forum-routes.ts';
-import { parseTokens, tenantFromArgs, tenantFromHeaders } from '../forum-tenant.ts';
+// Which tenant a call is for: ctx.host.tenant, the same async context core's own tenant filter reads. Over MCP arra's server
+// reads the `tenant` argument (or the /mcp header, or ORACLE_TENANT_ID), strips it and runs the tool inside that tenant, so a
+// plugin that read its arguments would have seen every tenant's threads (PHASE-B.md, blocker 1). These tests would go red
+// if the forum ever stopped narrowing by host.tenant.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { arra, hostTenant } from './helpers.ts';
+import { boot } from './harness.ts';
 
-const core = await import(join(ARRA_DIR, 'src/middleware/tenant.ts'));
-const coreMcp = await import(join(ARRA_DIR, 'src/mcp/tenant.ts'));
-process.env.ORACLE_TENANT_API_KEYS = 'key-tenant=secret-key-1,other=secret-key-2';
-process.env.ORACLE_TENANT_TOKENS = 'locked=tok-1,*=tok-any';
-afterAll(() => { delete process.env.ORACLE_TENANT_API_KEYS; delete process.env.ORACLE_TENANT_TOKENS; });
+let app: Awaited<ReturnType<typeof boot>>;
+beforeAll(async () => { app = await boot({ plugin: true }); });
+afterAll(() => app.stop());
 
-const outcome = (fn: () => unknown) => { try { return { tenant: fn() }; } catch (e) { return { error: (e as Error).message }; } };
+const text = (res: any) => JSON.parse(res.content[0].text);
+const send = (message: string, tenant?: string, extra: Record<string, unknown> = {}) => app.tool({ tool: 'oracle_thread', args: { message, title: message, ...(tenant ? { tenant } : {}), ...extra } });
+const titles = async (tenant?: string, via: 'argument' | 'header' = 'argument') => text(await app.tool(
+  via === 'argument' ? { tool: 'oracle_threads', args: tenant ? { tenant } : {} } : { tool: 'oracle_threads', args: {}, headers: { 'x-oracle-tenant': tenant! } },
+)).threads.map((t: any) => t.title);
 
-const HEADER_SETS: Record<string, string>[] = [
-  {}, { 'x-oracle-tenant': 'acme' }, { 'x-tenant-id': 'acme' }, { 'x-org-id': 'acme' }, { 'x-oracle-tenant': 'acme', 'x-org-id': 'acme' },
-  { 'x-oracle-tenant': 'acme', 'x-org-id': 'beta' }, { 'x-oracle-tenant': '-bad' }, { 'x-oracle-tenant': 'constructor' }, { 'x-oracle-tenant': 'a'.repeat(129) },
-  { 'x-api-key': 'secret-key-1' }, { authorization: 'Bearer secret-key-2' }, { 'x-api-key': 'wrong' }, { 'x-api-key': 'secret-key-1', 'x-oracle-tenant': 'key-tenant' },
-  { 'x-api-key': 'secret-key-1', 'x-oracle-tenant': 'acme' },
-  { 'x-oracle-tenant': 'locked' }, { 'x-oracle-tenant': 'locked', 'x-oracle-tenant-token': 'tok-1' }, { 'x-oracle-tenant': 'locked', 'x-oracle-tenant-token': 'nope' },
-  { 'x-oracle-tenant': 'acme', 'x-oracle-tenant-token': 'tok-any' }, { 'x-oracle-tenant': 'acme' },
-];
+describe('MCP: a call as tenant a never sees tenant b', () => {
+  test('list, read, continue and update, by argument, by alias and by header', async () => {
+    const a = text(await send('thread of a', 'tenant-a')).thread_id;
+    const b = text(await send('thread of b', 'tenant-b')).thread_id;
+    expect(a).not.toBe(b);
 
-describe('headers', () => {
-  test.each(HEADER_SETS.map((h) => [JSON.stringify(h), h]))('%s', (_label, headers) => {
-    const request = new Request('http://local/api/threads', { headers: headers as Record<string, string> });
-    expect(outcome(() => tenantFromHeaders(request.headers))).toEqual(outcome(() => core.tenantIdFor(new Request('http://local/api/threads', { headers: headers as Record<string, string> }))));
+    expect(await titles('tenant-a')).toEqual(['thread of a']);
+    expect(await titles('tenant-b')).toEqual(['thread of b']);
+    expect(await titles('tenant-a', 'header')).toEqual(['thread of a']);
+    expect(text(await app.tool({ tool: 'oracle_threads', args: { tenant_id: 'tenant-b' } })).threads.map((t: any) => t.title)).toEqual(['thread of b']);
+
+    const readOther = await app.tool({ tool: 'oracle_thread_read', args: { threadId: b, tenant: 'tenant-a' } }) as any;
+    expect(readOther).toMatchObject({ isError: true });
+    expect(readOther.content[0].text).toBe(`Error: Thread ${b} not found`);
+    expect(text(await app.tool({ tool: 'oracle_thread_read', args: { threadId: b, tenant: 'tenant-b' } })).title).toBe('thread of b');
+
+    const cross = await send('cross-tenant write', 'tenant-a', { threadId: b }) as any;
+    expect(cross).toMatchObject({ isError: true });
+    await app.tool({ tool: 'oracle_thread_update', args: { threadId: b, status: 'closed', tenant: 'tenant-a' } });
+    expect(text(await app.tool({ tool: 'oracle_thread_read', args: { threadId: b, tenant: 'tenant-b' } }))).toMatchObject({ status: 'pending', message_count: 1 });
   });
 
-  test('token config: JSON and comma forms read like core, a broken one throws core\'s message', () => {
-    for (const raw of ['', '{"a":"1","*":"2"}', 'a=1, b=2', '{"a":1}', '{', 'a', '=x', 'bad id=1']) {
-      expect(outcome(() => parseTokens(raw))).toEqual(outcome(() => core.parseTenantTokens(raw)));
-    }
+  test('a new thread is written under the caller\'s tenant, and no tenant writes and reads as core\'s default', async () => {
+    const id = text(await send('stamped', 'tenant-stamp')).thread_id;
+    const row = app.sqlite.prepare('SELECT tenant_id FROM forum_threads WHERE id = ?').get(id);
+    expect(row).toEqual({ tenant_id: 'tenant-stamp' });
+    const plain = text(await send('no tenant at all')).thread_id;
+    expect(app.sqlite.prepare('SELECT tenant_id FROM forum_threads WHERE id = ?').get(plain)).toEqual({ tenant_id: 'default' });
+    expect(await titles()).toContain('stamped'); // like core: without a tenant a read is not narrowed
   });
-});
 
-describe('MCP arguments and environment', () => {
-  test('an argument, then ORACLE_TENANT_ID, then ORACLE_TENANT, validated like core', () => {
-    const cases: [Record<string, unknown>, Record<string, string>][] = [
-      [{}, {}], [{ tenant: 'acme' }, {}], [{ tenantId: ' acme ' }, {}], [{ org_id: 'acme' }, {}], [{ tenant: '' }, {}], [{ tenant: '-bad' }, {}],
-      [{}, { ORACLE_TENANT_ID: 'from-env' }], [{}, { ORACLE_TENANT: 'from-env2' }], [{ tenant: 'arg' }, { ORACLE_TENANT_ID: 'from-env' }],
-    ];
-    for (const [args, env] of cases) {
-      const saved = { id: process.env.ORACLE_TENANT_ID, t: process.env.ORACLE_TENANT };
-      delete process.env.ORACLE_TENANT_ID; delete process.env.ORACLE_TENANT;
-      Object.assign(process.env, env);
-      const expected = outcome(() => coreMcp.tenantIdFromMcpArgs(args));
-      const got = outcome(() => tenantFromArgs(args));
-      delete process.env.ORACLE_TENANT_ID; delete process.env.ORACLE_TENANT;
-      if (saved.id) process.env.ORACLE_TENANT_ID = saved.id;
-      if (saved.t) process.env.ORACLE_TENANT = saved.t;
-      expect([args, env, got]).toEqual([args, env, expected]);
-    }
+  test('an id that is not a tenant name is refused the way core refuses it, and writes nothing', async () => {
+    const before = app.sqlite.prepare('SELECT count(*) AS n FROM forum_threads').get();
+    expect(await send('x', '-bad')).toMatchObject({ isError: true, content: [{ text: 'Error: invalid tenant id' }] });
+    expect(app.sqlite.prepare('SELECT count(*) AS n FROM forum_threads').get()).toEqual(before);
   });
 });
 
-describe('isolation through the handlers (ported from tests/http/forum/tenant-isolation.test.ts)', () => {
-  const sqlite = coreDb(join(tmpDir('arra-forum-tenant-'), 'oracle.db'));
-  const h = createRouteHandlers(() => sqlite);
-  const as = (tenant: string) => ({ 'x-oracle-tenant': tenant, 'x-oracle-tenant-token': 'tok-any' }); // the env above wants a token from every tenant
-  const post = (tenant: string, body: unknown) => h.threadCreate(routeCtx('POST', '/api/thread', body, as(tenant)));
-  const titles = async (tenant: string) => ((await h.threadsList(routeCtx('GET', '/api/threads', undefined, as(tenant))).json()) as any).threads.map((t: any) => t.title);
-
-  test('each tenant lists and reads only its own threads; the other tenant gets 404 on read, append and status', async () => {
-    const a = (await (await post('ta', { message: 'A', title: 'tenant A' })).json() as any).thread_id;
-    const b = (await (await post('tb', { message: 'B', title: 'tenant B' })).json() as any).thread_id;
-    expect(await titles('ta')).toEqual(['tenant A']);
-    expect(await titles('tb')).toEqual(['tenant B']);
-    expect(h.threadGet(routeCtx('GET', `/api/thread/${a}`, undefined, as('ta'), { id: String(a) })).status).toBe(200);
-    expect(h.threadGet(routeCtx('GET', `/api/thread/${b}`, undefined, as('ta'), { id: String(b) })).status).toBe(404);
-    expect((await post('ta', { message: 'cross', thread_id: b })).status).toBe(404);
-    expect(h.threadStatus(routeCtx('PATCH', `/api/thread/${b}/status`, { status: 'closed' }, as('ta'), { id: String(b) })).status).toBe(404);
-    expect(sqlite.prepare('SELECT count(*) AS n FROM forum_messages WHERE thread_id = ?').get(b)).toEqual({ n: 1 });
+describe('HTTP: the same, by header', () => {
+  const as = (tenant: string) => ({ 'x-oracle-tenant': tenant });
+  test('each tenant lists and reads only its own; the other gets 404 on read, append and status', async () => {
+    const made = JSON.parse((await app.route({ method: 'POST', path: '/api/v1/thread', body: { message: 'h-a', title: 'h-a' }, headers: as('http-a') })).body).thread_id;
+    await app.route({ method: 'POST', path: '/api/v1/thread', body: { message: 'h-b', title: 'h-b' }, headers: as('http-b') });
+    const list = async (t: string) => JSON.parse((await app.route({ method: 'GET', path: '/api/v1/threads', headers: as(t) })).body).threads.map((x: any) => x.title);
+    expect(await list('http-a')).toEqual(['h-a']);
+    expect(await list('http-b')).toEqual(['h-b']);
+    expect((await app.route({ method: 'GET', path: `/api/v1/thread/${made}`, headers: as('http-b') })).status).toBe(404);
+    expect((await app.route({ method: 'POST', path: '/api/v1/thread', body: { message: 'cross', thread_id: made }, headers: as('http-b') })).status).toBe(404);
+    expect((await app.route({ method: 'PATCH', path: `/api/v1/thread/${made}/status`, body: { status: 'closed' }, headers: as('http-b') })).status).toBe(404);
+    const mine = await app.route({ method: 'GET', path: `/api/v1/thread/${made}`, headers: as('http-a') });
+    expect(mine.status).toBe(200);
+    expect(mine.headers['x-oracle-tenant']).toBe('http-a');
+    expect(app.sqlite.prepare('SELECT count(*) AS n FROM forum_messages WHERE thread_id = ?').get(made)).toEqual({ n: 1 });
   });
+});
 
-  test('a bad tenant header is a 400 with the middleware\'s message, and nothing is written', async () => {
-    const res = await post('-bad', { message: 'x' });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid tenant id' });
-    expect(sqlite.prepare('SELECT count(*) AS n FROM forum_threads').get()).toEqual({ n: 2 });
+describe('the unit-test host is core\'s host.tenant', () => {
+  test('hostTenant (tests/helpers.ts) and core\'s createHostTenant give the same id, clause and params, with and without a tenant', async () => {
+    const { createHostTenant } = await arra('plugins/sdk/members.ts');
+    const { runWithTenant } = await arra('middleware/tenant.ts');
+    for (const tenant of [undefined, 'tenant-a', 'x.y_z:1']) {
+      const real = runWithTenant(tenant, () => { const h = createHostTenant(); return { id: h.id(), plain: h.where(), aliased: h.where('forum_threads') }; });
+      const fake = hostTenant(tenant);
+      expect({ id: fake.id(), plain: fake.where(), aliased: fake.where('forum_threads') }).toEqual(real);
+    }
   });
 });

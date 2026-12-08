@@ -1,7 +1,8 @@
 // The forum's data layer over forum_threads and forum_messages. Copied from arra-oracle-v3 src/forum/handler.ts
-// (drizzle there, plain bun:sqlite here: a plugin folder has no node_modules), with the tenant passed in instead of read
-// from arra's async context: `tenantId` undefined reads every tenant and writes 'default', like core without a tenant.
-import type { Database } from 'bun:sqlite';
+// (drizzle there, ctx.host.db here: a plugin folder has no node_modules). The tenant is ctx.host.tenant, which reads the
+// caller's tenant from the same async context core's own tenant filter reads: no tenant reads every tenant and writes
+// 'default', like core without a tenant.
+import type { HostDb, HostTenant } from './plugin-sdk.d.ts';
 import { boundedInteger, normalizeStoredRole, normalizeStoredStatus, optionalCount, optionalText, requiredText, validThreadId, validateRole, validateStatus } from './forum-validation.ts';
 import type { ForumMessage, ForumThread, MessageRole, OracleThreadInput, OracleThreadOutput, ThreadStatus } from './forum-types.ts';
 
@@ -28,13 +29,14 @@ function toMessage(row: Row): ForumMessage {
   };
 }
 
-export function forumStore(db: Database, tenantId?: string, project: () => string | undefined = () => projectFromPath(process.cwd())) {
-  const tenantClause = tenantId ? ' AND tenant_id = ?' : '';
-  const tenantArgs = tenantId ? [tenantId] : [];
+export function forumStore(db: HostDb, tenant: HostTenant, project: () => string | undefined = () => projectFromPath(process.cwd())) {
+  /** `AND forum_threads.tenant_id = ?` for the caller's tenant, nothing when there is none. */
+  const scope = () => tenant.where('forum_threads');
 
   function getThread(threadId: number): ForumThread | null {
     if (!validThreadId(threadId)) return null;
-    const row = db.prepare(`SELECT * FROM forum_threads WHERE id = ?${tenantClause}`).get(threadId, ...tenantArgs) as Row | null;
+    const { clause, params } = scope();
+    const row = db.get<Row>(`SELECT * FROM forum_threads WHERE id = ? ${clause}`, [threadId, ...params]);
     return row ? toThread(row) : null;
   }
 
@@ -43,16 +45,19 @@ export function forumStore(db: Database, tenantId?: string, project: () => strin
     const cleanTitle = requiredText(title, 'Thread title');
     const cleanCreator = optionalText(createdBy) ?? 'user';
     const cleanProject = optionalText(projectName);
-    const { id } = db.prepare(
-      `INSERT INTO forum_threads (title, tenant_id, created_by, status, project, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?) RETURNING id`,
-    ).get(cleanTitle, tenantId ?? 'default', cleanCreator, cleanProject || null, now, now) as { id: number };
+    // host.db reads run with query_only on, so the new id comes from run(), not from INSERT ... RETURNING
+    const id = Number(db.run(
+      `INSERT INTO forum_threads (title, tenant_id, created_by, status, project, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?)`,
+      [cleanTitle, tenant.id(), cleanCreator, cleanProject || null, now, now],
+    ).lastInsertRowid);
     return { id, title: cleanTitle, createdBy: cleanCreator, status: 'active', project: cleanProject, createdAt: now, updatedAt: now };
   }
 
   function updateThreadStatus(threadId: number, status: ThreadStatus): boolean {
     validateStatus(status);
     if (!getThread(threadId)) return false;
-    db.prepare(`UPDATE forum_threads SET status = ?, updated_at = ? WHERE id = ?${tenantClause}`).run(status, Date.now(), threadId, ...tenantArgs);
+    const { clause, params } = scope();
+    db.run(`UPDATE forum_threads SET status = ?, updated_at = ? WHERE id = ? ${clause}`, [status, Date.now(), threadId, ...params]);
     return true;
   }
 
@@ -64,10 +69,11 @@ export function forumStore(db: Database, tenantId?: string, project: () => strin
     if (options.status) { where.push('status = ?'); args.push(validateStatus(options.status)); }
     const cleanProject = optionalText(options.project);
     if (cleanProject) { where.push('project = ?'); args.push(cleanProject); }
-    if (tenantId) { where.push('tenant_id = ?'); args.push(tenantId); }
+    const { params } = scope();
+    if (params.length) { where.push('tenant_id = ?'); args.push(...params); }
     const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
-    const total = (db.prepare(`SELECT count(*) AS n FROM forum_threads${clause}`).get(...args) as { n: number }).n;
-    const rows = db.prepare(`SELECT * FROM forum_threads${clause} ORDER BY updated_at DESC LIMIT ? OFFSET ?`).all(...args, limit, offset) as Row[];
+    const total = db.get<{ n: number }>(`SELECT count(*) AS n FROM forum_threads${clause}`, args)!.n;
+    const rows = db.all<Row>(`SELECT * FROM forum_threads${clause} ORDER BY updated_at DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
     return { threads: rows.map(toThread), total };
   }
 
@@ -83,16 +89,18 @@ export function forumStore(db: Database, tenantId?: string, project: () => strin
     const cleanSearch = optionalText(options.searchQuery);
     const cleanPrinciples = optionalCount(options.principlesFound, 'principlesFound');
     const cleanPatterns = optionalCount(options.patternsFound, 'patternsFound');
-    const { id } = db.prepare(
-      `INSERT INTO forum_messages (thread_id, role, content, author, principles_found, patterns_found, search_query, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-    ).get(threadId, cleanRole, cleanContent, cleanAuthor || null, cleanPrinciples ?? null, cleanPatterns ?? null, cleanSearch || null, now) as { id: number };
-    db.prepare(`UPDATE forum_threads SET updated_at = ? WHERE id = ?${tenantClause}`).run(now, threadId, ...tenantArgs);
+    const id = Number(db.run(
+      `INSERT INTO forum_messages (thread_id, role, content, author, principles_found, patterns_found, search_query, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [threadId, cleanRole, cleanContent, cleanAuthor || null, cleanPrinciples ?? null, cleanPatterns ?? null, cleanSearch || null, now],
+    ).lastInsertRowid);
+    const { clause, params } = scope();
+    db.run(`UPDATE forum_threads SET updated_at = ? WHERE id = ? ${clause}`, [now, threadId, ...params]);
     return { id, threadId, role: cleanRole, content: cleanContent, author: cleanAuthor, principlesFound: cleanPrinciples, patternsFound: cleanPatterns, searchQuery: cleanSearch, createdAt: now };
   }
 
   function getMessages(threadId: number): ForumMessage[] {
     if (!getThread(threadId)) return [];
-    return (db.prepare('SELECT * FROM forum_messages WHERE thread_id = ? ORDER BY created_at').all(threadId) as Row[]).map(toMessage);
+    return db.all<Row>('SELECT * FROM forum_messages WHERE thread_id = ? ORDER BY created_at', [threadId]).map(toMessage);
   }
 
   async function handleThreadMessage(input: OracleThreadInput): Promise<OracleThreadOutput> {

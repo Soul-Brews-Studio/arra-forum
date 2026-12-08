@@ -4,6 +4,31 @@
   "description": "Threads between people and oracles: the /api/thread and /api/threads routes and the oracle_thread, oracle_threads, oracle_thread_read and oracle_thread_update MCP tools. Owns forum_threads and forum_messages (adopted from core, rows stay).",
   "entry": "./index.ts",
   "tier": "standard",
+  "sdk": "^0.2.0",
+  "host": {
+    "needs": [
+      "db",
+      "tenant"
+    ],
+    "write": [
+      "db"
+    ]
+  },
+  "pages": [
+    {
+      "path": "/forum",
+      "bundle": "forum.page.mjs",
+      "css": "forum.page.css"
+    }
+  ],
+  "menu": [
+    {
+      "section": "workspace",
+      "label": "Forum",
+      "path": "/forum",
+      "order": 10
+    }
+  ],
   "db": {
     "migrations": "./migrations",
     "tables": [

@@ -9,12 +9,12 @@ default:
 
 # parse the server files, check plugin.json is JSON, and fail when a file imports arra's source
 check:
-    bun build --no-bundle index.ts forum-*.ts --outdir /tmp/arra-forum-check >/dev/null
+    bun build --no-bundle index.ts forum-*.ts ui/forum-model.ts ui/forum.page.tsx --outdir /tmp/arra-forum-check >/dev/null
     bun -e 'JSON.parse(require("fs").readFileSync("plugin.json","utf8"))'
     ! rg -n "from ['\"](@/|@tools/)" --glob '!tests/**' --glob '*.{ts,mjs}' . || { echo "a plugin never imports arra's source"; exit 1; }
     @echo "ok: files parse, plugin.json is JSON, no core imports"
 
-# hygiene, manifest, loader contract, adoption of core's tables, and parity with core's routes and tools (needs ARRA_DIR)
+# hygiene, manifest, loader contract, adoption of core's tables, the golden replay of core's routes and tools, tenant isolation, the arra-cli commands, the page bundle (needs ARRA_DIR)
 test:
     bun test --isolate tests/
 
@@ -25,9 +25,17 @@ install:
     dest="{{plugins}}/forum"
     if [ "$(cd "$dest" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then echo "already installed here: $dest"; exit 0; fi
     mkdir -p "$dest"
-    rsync -a --exclude .git --exclude node_modules --exclude tests --exclude .github ./ "$dest/"
+    rsync -a --exclude .git --exclude node_modules --exclude tests --exclude .github --exclude scripts ./ "$dest/"
     echo "installed: $dest (a copy: the loader skips a symlink that leaves the plugins folder)"
 
-# 23 requests against a real server with core's forum on, then off (the plugin answers); prints what differs (needs ARRA_DIR)
+# rebuild forum.page.mjs from ui/ (the committed bundle must equal this; tests/page.test.ts checks it)
+build:
+    bun scripts/build-page.ts
+
+# a real arra server on a free port (E2E_PORT), temp HOME and data dir, asked the same requests with the plugin installed and without it
 e2e:
-    scripts/e2e-diff.sh
+    scripts/e2e.sh
+
+# record tests/golden from a core that STILL has its own forum (arra-oracle-v3 at or before the phase B change): history, not routine
+golden:
+    bun scripts/record-golden.ts

@@ -1,17 +1,12 @@
 // forum: threads between people and oracles. Four routes under /api/thread(s) and four MCP tools (oracle_thread,
 // oracle_threads, oracle_thread_read, oracle_thread_update). Every handler is a named export; there is no default.
 // The two tables are core's, adopted through plugin.json "db" (migrations/0000_adopt.sql): the rows stay.
-import { openDb } from './forum-db.ts';
-import { createRouteHandlers } from './forum-routes.ts';
+// The database and the tenant come from ctx.host (plugin.json "host"): nothing here opens a file or reads a header for a tenant.
 import { createToolHandlers } from './forum-tools.ts';
 
-const routes = createRouteHandlers(openDb);
-const tools = createToolHandlers(openDb);
+export { threadCreate, threadGet, threadStatus, threadsList } from './forum-routes.ts';
 
-export const threadCreate = routes.threadCreate;
-export const threadGet = routes.threadGet;
-export const threadStatus = routes.threadStatus;
-export const threadsList = routes.threadsList;
+const tools = createToolHandlers();
 export const mcpThread = tools.mcpThread;
 export const mcpThreads = tools.mcpThreads;
 export const mcpThreadRead = tools.mcpThreadRead;

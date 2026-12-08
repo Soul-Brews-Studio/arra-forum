@@ -4,7 +4,7 @@ import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arra, coreDb, manifest, root, seedLive, stage, tmpDir } from './helpers.ts';
+import { arra, coreDb, hostFor, manifest, root, seedLive, stage, tmpDir } from './helpers.ts';
 
 const TABLES = ['forum_threads', 'forum_messages'];
 const all = (db: Database, sql: string) => db.prepare(sql).all();
@@ -53,15 +53,14 @@ describe('the live case: two threads, two messages', () => {
   test('the adopted rows are served by the plugin\'s own routes', async () => {
     const sqlite = coreDb(join(tmpDir('arra-forum-adopt-'), 'oracle.db'));
     seedLive(sqlite);
-    process.env.ORACLE_DB_PATH = join(tmpDir('x-'), 'unused.db');
-    const { createRouteHandlers } = await import(join(root, 'forum-routes.ts'));
-    const h = createRouteHandlers(() => sqlite);
+    const h = await import(join(root, 'forum-routes.ts'));
     await boot(sqlite);
+    const host = hostFor(sqlite);
 
-    const list = await h.threadsList({ query: {} }).json() as any;
+    const list = (await h.threadsList({ host, query: {} }).json() as any).data;
     expect(list.total).toBe(2);
     expect(list.threads.map((t: any) => [t.id, t.title, t.status, t.message_count])).toEqual([[2, 'second thread', 'closed', 1], [1, 'first thread', 'closed', 1]]);
-    const one = await h.threadGet({ params: { id: '1' } }).json() as any;
+    const one = (await h.threadGet({ host, params: { id: '1' } }).json() as any).data;
     expect(one.messages[0].content).toBe('hello in first thread');
   });
 

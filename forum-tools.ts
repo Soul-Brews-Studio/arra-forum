@@ -1,21 +1,25 @@
 // The four forum MCP tools as handlers. Copied from arra-oracle-v3 src/tools/forum.ts (the definitions are in
 // plugin.json now: same names, descriptions and input schemas). arra's MCP server answers a throw as `Error: <message>`
 // with isError; a plugin throw would come back without the prefix, so every handler catches and answers that itself.
-import type { Database } from 'bun:sqlite';
+import type { PluginHost } from './plugin-sdk.d.ts';
 import { forumStore } from './forum-store.ts';
-import { tenantFromArgs } from './forum-tenant.ts';
 
 export type ToolResponse = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
-type Ctx = { body?: unknown; args?: unknown[] };
+type Ctx = { host: PluginHost; body?: unknown; args?: unknown[] };
 type Args = Record<string, any>;
 
 const text = (value: unknown): ToolResponse => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
 const refuse = (value: unknown): ToolResponse => ({ ...text(value), isError: true });
 const STATUSES = ['active', 'closed', 'answered', 'pending'] as const;
 
-export function createToolHandlers(open: () => Database) {
+export function createToolHandlers() {
   const argsOf = (ctx: Ctx): Args => (ctx.body ?? ctx.args?.[0]) as Args;
-  const storeFor = (input: unknown) => forumStore(open(), tenantFromArgs(input && typeof input === 'object' ? input as Args : {}));
+  /** The caller's tenant is ctx.host.tenant: arra's MCP server strips the `tenant` argument and runs the tool inside that tenant. */
+  const storeFor = (ctx: Ctx) => {
+    const { db, tenant } = ctx.host;
+    if (!db || !tenant) throw new Error('forum needs host.db and host.tenant: plugin.json "host": { "needs": ["db", "tenant"], "write": ["db"] }');
+    return forumStore(db, tenant);
+  };
 
   /** Runs a tool and answers a throw the way arra's MCP server does. */
   async function guarded(fn: () => Promise<ToolResponse> | ToolResponse): Promise<ToolResponse> {
@@ -45,7 +49,7 @@ export function createToolHandlers(open: () => Database) {
         usage: "arra_thread({ message: 'your question...', threadId?: number, title?: 'optional title' })",
       });
     }
-    const store = storeFor(input);
+    const store = storeFor(ctx);
     // Closed-thread gate: a closed thread is only continued with reopen=true.
     if (typeof input.threadId === 'number') {
       const existing = store.getFullThread(input.threadId);
@@ -74,7 +78,7 @@ export function createToolHandlers(open: () => Database) {
 
   const mcpThreads = (ctx: Ctx) => guarded(() => {
     const input = argsOf(ctx);
-    const store = storeFor(input);
+    const store = storeFor(ctx);
     const result = store.listThreads({ status: input.status, limit: input.limit || 20, offset: input.offset || 0 });
     const threads = result.threads.map((thread) => {
       const messages = store.getMessages(thread.id);
@@ -98,7 +102,7 @@ export function createToolHandlers(open: () => Database) {
         tip: 'List recent threads with arra_threads().',
       });
     }
-    const data = storeFor(input).getFullThread(input.threadId);
+    const data = storeFor(ctx).getFullThread(input.threadId);
     if (!data) throw new Error(`Thread ${input.threadId} not found`);
     let messages = data.messages.map((m) => ({ id: m.id, role: m.role, author: m.author, content: m.content, timestamp: new Date(m.createdAt).toISOString() }));
     if (input.limit && input.limit > 0) messages = messages.slice(-input.limit);
@@ -124,7 +128,7 @@ export function createToolHandlers(open: () => Database) {
         usage: "arra_thread_update({ threadId: 528, status: 'closed' })",
       });
     }
-    const store = storeFor(input);
+    const store = storeFor(ctx);
     store.updateThreadStatus(input.threadId, input.status);
     return text({ success: true, thread_id: input.threadId, status: input.status, title: store.getFullThread(input.threadId)?.thread.title });
   });

@@ -4,12 +4,20 @@ import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { arra, coreDb, fromArra, manifest, stage, tmpDir } from './helpers.ts';
 
+/** A new database built by core's journal, and core's own connection (what ctx.host.db is) pointed at it. */
+async function freshCore(prefix: string) {
+  const data = tmpDir(prefix);
+  process.env.ORACLE_DATA_DIR = data;
+  process.env.ORACLE_DB_PATH = join(data, 'oracle.db');
+  const dbModule = await arra('db/index.ts');
+  dbModule.resetDefaultDatabaseForTests(process.env.ORACLE_DB_PATH);
+  return { sqlite: dbModule.sqlite };
+}
+
 async function boot() {
   const { loadUnifiedPlugins } = await arra('plugins/unified-loader.ts');
   const warnings: string[] = [];
-  const data = tmpDir('arra-forum-contract-');
-  const sqlite = coreDb(join(data, 'oracle.db'));
-  process.env.ORACLE_DB_PATH = join(data, 'oracle.db');
+  const { sqlite } = await freshCore('arra-forum-contract-');
   const { base } = stage();
   const runtime = await loadUnifiedPlugins({ dirs: [base], warn: (m: string) => warnings.push(m), timeoutMs: 2000, db: { sqlite, migrate: true } });
   await runtime.init();
@@ -36,7 +44,7 @@ describe('the loader accepts the plugin', () => {
     const found = readInstalled(stage().dir);
     expect(found).not.toBeNull();
     expect(found.def.name).toBe('forum');
-    expect([...found.def.provides].sort()).toEqual(['api', 'mcp']);
+    expect([...found.def.provides].sort()).toEqual(['api', 'mcp', 'menu', 'page']);
   });
 });
 
@@ -45,12 +53,13 @@ describe('the routes answer through the loader', () => {
     const { call } = await boot();
     const created = await call('POST', '/api/thread', { message: 'via the loader', title: 'T' });
     expect(created.status).toBe(200);
-    expect(await created.json()).toEqual({ thread_id: 1, message_id: 1, status: 'pending' });
-    const read = await (await call('GET', '/api/thread/1')).json() as any;
+    // a plugin route answers as returned, so the envelope core's middleware added is the plugin's own
+    expect(await created.json()).toEqual({ success: true, data: { thread_id: 1, message_id: 1, status: 'pending' }, thread_id: 1, message_id: 1, status: 'pending' });
+    const read = (await (await call('GET', '/api/thread/1')).json() as any).data;
     expect(read.thread).toMatchObject({ id: 1, title: 'T', status: 'pending' });
     expect(read.messages.map((m: any) => m.content)).toEqual(['via the loader']);
     expect(await (await call('PATCH', '/api/thread/1/status', { status: 'closed' })).json()).toEqual({ success: true, thread_id: 1, status: 'closed' });
-    expect(await (await call('GET', '/api/threads?status=closed')).json()).toMatchObject({ total: 1, threads: [{ id: 1, message_count: 1 }] });
+    expect(((await (await call('GET', '/api/threads?status=closed')).json()) as any).data).toMatchObject({ total: 1, threads: [{ id: 1, message_count: 1 }] });
   });
 
   test('the status codes core has: 400 bad id, 404 unknown thread, 409 closed without reopen, 422 bad body', async () => {
@@ -62,6 +71,28 @@ describe('the routes answer through the loader', () => {
     expect((await call('POST', '/api/thread', { message: 'again', thread_id: 1 })).status).toBe(409);
     expect((await call('POST', '/api/thread', { message: 'again', thread_id: 1, reopen: true })).status).toBe(200);
     expect((await call('POST', '/api/thread', {})).status).toBe(422);
+  });
+});
+
+describe('the host members it asked for', () => {
+  test('plugin.json asks for db (writing) and tenant, the SDK range core checks, and nothing else', () => {
+    expect(manifest.sdk).toBe('^0.2.0');
+    expect(manifest.host).toEqual({ needs: ['db', 'tenant'], write: ['db'] });
+  });
+
+  test('without the host block there is no ctx.host.db: the handler says what it needs instead of opening a file of its own', async () => {
+    const { loadUnifiedPlugins } = await arra('plugins/unified-loader.ts');
+    const { sqlite } = await freshCore('arra-forum-nohost-');
+    const { base } = stage((dir) => {
+      const file = join(dir, 'plugin.json');
+      const m = JSON.parse(require('node:fs').readFileSync(file, 'utf8'));
+      delete m.host;
+      require('node:fs').writeFileSync(file, JSON.stringify(m));
+    });
+    const runtime = await loadUnifiedPlugins({ dirs: [base], timeoutMs: 2000, db: { sqlite, migrate: true } });
+    await runtime.init();
+    const out = await runtime.callMcpTool('oracle_threads', {}) as any;
+    expect(JSON.stringify(out)).toContain('forum needs host.db and host.tenant');
   });
 });
 

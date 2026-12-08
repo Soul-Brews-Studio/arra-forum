@@ -30,6 +30,11 @@ describe('plugin.json shape', () => {
     for (const t of manifest.mcpTools) expect(t.inputSchema.type).toBe('object');
   });
 
+  test('the Forum page and its tab are core\'s: /forum in the workspace section, the label and the order of the built-in def', () => {
+    expect(manifest.pages).toEqual([{ path: '/forum', bundle: 'forum.page.mjs', css: 'forum.page.css' }]);
+    expect(manifest.menu).toEqual([{ section: 'workspace', label: 'Forum', path: '/forum', order: 10 }]);
+  });
+
   test('db: owns and adopts the two tables core has, and nothing else', () => {
     expect(manifest.db).toEqual({ migrations: './migrations', tables: ['forum_threads', 'forum_messages'], adopts: ['forum_threads', 'forum_messages'] });
   });

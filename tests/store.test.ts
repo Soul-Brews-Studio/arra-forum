@@ -1,12 +1,13 @@
 // The store's own edges, ported from arra-oracle-v3 tests/forum/handler-edge.test.ts and types-edge.test.ts.
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { coreDb, tmpDir } from './helpers.ts';
+import { coreDb, hostFor, tmpDir } from './helpers.ts';
 import { forumStore } from '../forum-store.ts';
 import { buildIssueUrl, parseIssueUrl } from '../forum-types.ts';
 
 const sqlite = coreDb(join(tmpDir('arra-forum-store-'), 'oracle.db'));
-const forum = forumStore(sqlite);
+const host = hostFor(sqlite);
+const forum = forumStore(host.db, host.tenant);
 
 describe('store', () => {
   test('trims direct writes and keeps zero message metadata', () => {
@@ -46,7 +47,7 @@ describe('store', () => {
 
   test('normalizes invalid legacy enums read from storage', () => {
     const now = Date.now();
-    const { id } = sqlite.prepare(`INSERT INTO forum_threads (title, created_by, status, created_at, updated_at) VALUES ('legacy enum row', 'legacy', 'archived', ?, ?) RETURNING id`).get(now, now) as { id: number };
+    const id = Number(sqlite.prepare(`INSERT INTO forum_threads (title, created_by, status, created_at, updated_at) VALUES ('legacy enum row', 'legacy', 'archived', ?, ?)`).run(now, now).lastInsertRowid);
     sqlite.prepare(`INSERT INTO forum_messages (thread_id, role, content, created_at) VALUES (?, 'robot', 'legacy role', ?)`).run(id, now);
     expect(forum.getThread(id)?.status).toBe('active');
     expect(forum.getMessages(id)[0]?.role).toBe('oracle');
@@ -58,7 +59,7 @@ describe('store', () => {
     await new Promise((r) => setTimeout(r, 3));
     forum.addMessage(thread.id, 'human', 'bump');
     expect(forum.getThread(thread.id)!.updatedAt).toBeGreaterThan(before);
-    const withProject = forumStore(sqlite, undefined, () => 'arra-forum');
+    const withProject = forumStore(host.db, host.tenant, () => 'arra-forum');
     const sent = await withProject.handleThreadMessage({ message: 'hello', role: 'claude', model: 'sonnet' });
     expect(withProject.getMessages(sent.threadId)[0].author).toBe('sonnet@arra-forum');
     expect(withProject.getThread(sent.threadId)?.project).toBe('arra-forum');
