@@ -50,6 +50,8 @@ export const ROUTE_STEPS: RouteStep[] = [
   { method: 'DELETE', path: '/api/v1/thread/1' }, { method: 'PUT', path: '/api/v1/threads' },
   { method: 'POST', path: '/api/v1/thread', raw: 'not json' }, { method: 'POST', path: '/api/v1/thread', raw: '' },
   { method: 'PATCH', path: '/api/v1/thread/1/status', raw: '{"status":' }, { method: 'POST', path: '/api/v1/thread', raw: '[1,2]' },
+  // no body at all (a real client that sends none): the validator sees `undefined`, not {}
+  { method: 'POST', path: '/api/v1/thread' }, { method: 'PATCH', path: '/api/v1/thread/1/status' },
 ];
 
 const t = (tool: string, args: unknown, headers?: Record<string, string>): ToolStep => ({ tool, args, headers });

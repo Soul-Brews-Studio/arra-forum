@@ -54,7 +54,8 @@ export function validationReport(body: unknown, schema: Schema): Record<string, 
   const report = (property: string, errors: Record<string, unknown>[], found: unknown) => ({
     type: 'validation', on: 'body', property, message: errors[0].message, summary: errors[0].summary, expected: schema.expected, found, errors,
   });
-  if (body === null) return report('root', [{ summary: 'Expected object', type: 46, schema: whole, path: '', value: null, message: 'Expected object', errors: [] }], null);
+  // null (JSON `null`) and undefined (no body at all) are not objects: one root error; `value` and `found` are left out when undefined
+  if (body === null || body === undefined) return report('root', [{ summary: 'Expected object', type: 46, schema: whole, path: '', value: body, message: 'Expected object', errors: [] }], body);
   const record = isObject(body) ? body : {}; // a JSON string, number, boolean or array is read as an empty object
   const found = Object.fromEntries(names.filter((n) => record[n] !== undefined).map((n) => [n, record[n]]));
   const errors = schema.fields.map((f) => problem(f, record)).filter((e): e is Record<string, unknown> => e !== null);

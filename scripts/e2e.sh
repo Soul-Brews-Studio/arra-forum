@@ -11,7 +11,7 @@ run() {
   local plugin=$1 T; T=$(mktemp -d /tmp/arra-forum-e2e-XXXX)
   mkdir -p "$T/home/.arra/plugins" "$T/data"
   [ "$plugin" = with ] && rsync -a --exclude .git --exclude tests --exclude .github --exclude node_modules "$HERE/" "$T/home/.arra/plugins/forum/"
-  ( cd "$W" && HOME="$T/home" ORACLE_DATA_DIR="$T/data" ORACLE_DB_PATH="$T/data/oracle.db" ORACLE_PORT=$PORT ORACLE_HTTP_AUTOSTART=0 ORACLE_EMBEDDER=none bun src/server.ts > "$T/server.log" 2>&1 ) &
+  ( cd "$W" && HOME="$T/home" ORACLE_DATA_DIR="$T/data" ORACLE_DB_PATH="$T/data/oracle.db" ORACLE_PORT=$PORT ORACLE_HTTP_AUTOSTART=0 ORACLE_EMBEDDER=none exec bun src/server.ts > "$T/server.log" 2>&1 ) &
   local PID=$!
   for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/health" && break; sleep 0.5; done
   local B=http://127.0.0.1:$PORT J='content-type: application/json'
@@ -23,8 +23,8 @@ run() {
   req -XPATCH $B/api/thread/1/status -H "$J" -d '{"status":"closed"}'
   req $B/api/threads -H 'x-oracle-tenant: other'
   req -XPOST $B/api/thread -H "$J" -d 'not json'
-  req -XPOST $B/api/v1/mcp/tools/call -H "$J" -d '{"name":"oracle_threads","arguments":{}}'
-  req $B/forum; req $B/api/plugins/forum/ui/forum.page.mjs -o /dev/null
+  echo "### MCP tools listed over REST:"; curl -s $B/api/v1/mcp/tools | rg -o '"oracle_thread[a-z_]*"' | sort -u; echo
+  req -H 'accept: text/html' $B/forum | head -4; req $B/api/v1/plugins/forum/ui/forum.page.css | head -3
   kill $PID 2>/dev/null; wait $PID 2>/dev/null
   echo "server log tail:"; tail -3 "$T/server.log"
 }
